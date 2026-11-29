@@ -237,6 +237,37 @@ class GitHubService {
       throw err; // Re-throw if not a 409 or if the retry also fails
     }
   }
+  async updateRootReadmeCount(owner, repo) {
+    const readmePath = 'README.md';
+    let currentContent = '';
+
+    try {
+      const res = await this.request(`/repos/${owner}/${repo}/contents/${readmePath}`);
+      // GitHub returns base64 content with newlines
+      currentContent = atob(res.data.content.replace(/\n/g, ''));
+    } catch (e) {
+      // If 404, file doesn't exist
+      currentContent = '# DSA Solutions\n\nTotal Solutions: 0\n\n<!-- TOTAL_SOLUTIONS: 0 -->';
+    }
+
+    let countMatch = currentContent.match(/<!-- TOTAL_SOLUTIONS: (\d+) -->/);
+    let newCount = 1;
+    if (countMatch) {
+      newCount = parseInt(countMatch[1]) + 1;
+    }
+
+    // Update the content
+    let newContent = currentContent;
+    if (countMatch) {
+      newContent = currentContent.replace(/<!-- TOTAL_SOLUTIONS: (\d+) -->/, `<!-- TOTAL_SOLUTIONS: ${newCount} -->`)
+                                 .replace(/Total Solutions: \d+/, `Total Solutions: ${newCount}`);
+    } else {
+      newContent = currentContent + `\n\nTotal Solutions: ${newCount}\n<!-- TOTAL_SOLUTIONS: ${newCount} -->`;
+    }
+
+    return await this.createOrUpdateFile({ owner, repo, path: readmePath, content: newContent, message: 'chore: update total solutions count' });
+  }
+
   async syncSolution({ repoName = 'dsa-solutions', isPrivate = false, folderName, codeFileName, codeContent, readmeContent, commitMessage }) {
     const user = await this.getAuthenticatedUser(); const owner = user.login;
     await this.ensureRepo(owner, repoName, isPrivate);
@@ -251,7 +282,7 @@ class GitHubService {
 // ==========================================
 // 5. Scripts/background.js Logic
 // ==========================================
-const DEFAULT_SETTINGS = { githubToken: '', repoName: 'dsa-solutions', isPrivate: false, autoSync: true, enableNotifications: true };
+const DEFAULT_SETTINGS = { githubToken: '', repoName: 'dsa-solutions', isPrivate: false, autoSync: true, enableNotifications: true, totalSubmissions: 0 };
 async function getSettings() { return new Promise(resolve => { chrome.storage.sync.get(DEFAULT_SETTINGS, items => { resolve(items || DEFAULT_SETTINGS); }); }); }
 async function recordSyncHistory(entry) {
   return new Promise(resolve => {
@@ -341,6 +372,10 @@ async function handleSubmissionSync(payload) {
   const readmeContent = buildProblemReadme({ questionId: payload.questionId, title: payload.title, titleSlug: payload.titleSlug, difficulty: payload.difficulty, descriptionMarkdown: htmlToMarkdown(payload.descriptionHtml), topicTags: payload.topicTags, runtime: payload.runtime, runtimePercentile: payload.runtimePercentile, memory: payload.memory, memoryPercentile: payload.memoryPercentile, language: langInfo.name });
   const ghService = new GitHubService(settings.githubToken);
   const syncResult = await ghService.syncSolution({ repoName: settings.repoName, isPrivate: Boolean(settings.isPrivate), folderName: payload.folderName, codeFileName, codeContent: finalCodeContent, readmeContent, commitMessage: `feat(leetcode): solve ${payload.questionId}. ${payload.title} [${payload.difficulty}]` });
+
+  // Update total count
+  await ghService.updateRootReadmeCount(syncResult.owner, settings.repoName);
+
   await recordSyncHistory({ questionId: payload.questionId, title: payload.title, difficulty: payload.difficulty, folderName: payload.folderName, folderUrl: syncResult.folderUrl, success: true });
   updateBadge('✓', '#238636');
   if (settings.enableNotifications) showNotification('Solution Synced! 🎉', `Successfully synced "${payload.title}" to GitHub`);
