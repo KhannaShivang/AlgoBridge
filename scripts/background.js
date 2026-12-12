@@ -88,7 +88,7 @@ function htmlToMarkdown(html) {
   md = md.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (m, c) => `\`${decodeHtmlEntities(c).trim()}\``);
   md = md.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n\n# $1\n\n').replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n\n## $1\n\n').replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n\n### $1\n\n').replace(/<h4[^>]*>([\s\S]*?)<\/h4>/gi, '\n\n#### $1\n\n').replace(/<h5[^>]*>([\s\S]*?)<\/h5>/gi, '\n\n##### $1\n\n').replace(/<h6[^>]*>([\s\S]*?)<\/h6>/gi, '\n\n###### $1\n\n');
   md = md.replace(/<(?:strong|b)[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**').replace(/<(?:em|i)[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*').replace(/<sup[^>]*>([\s\S]*?)<\/sup>/gi, '^$1').replace(/<sub[^>]*>([\s\S]*?)<\/sub>/gi, '_$1');
-  md = md.replace(/<ul[^>]*>([\s\S]*?)<\/ul>/gi, (m, c) => c.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (m, i) => `\n- ${i.trim().replace(/\n+/g, ' ')}`)).replace(/<ol[^>]*>([\s\S]*?)<\/ol>/gi, (m, c) => { let idx=1; return c.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (m, i) => `\n${idx++}. ${i.trim().replace(/\n+/g, ' ')}`); });
+  md = md.replace(/<ul[^>]*>([\s\S]*?)<\/ul>/gi, (m, c) => c.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (m, i) => `\n- ${i.trim().replace(/\n+/g, ' ')}`)).replace(/<ol[^>]*>([\s\S]*?)<\/ol>/gi, (m, c) => { let idx = 1; return c.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (m, i) => `\n${idx++}. ${i.trim().replace(/\n+/g, ' ')}`); });
   md = md.replace(/<a\s+[^>]*href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)').replace(/<img\s+[^>]*src=["']([^"']*)["'][^>]*alt=["']([^"']*)["'][^>]*>/gi, '![$2]($1)').replace(/<img\s+[^>]*src=["']([^"']*)["'][^>]*>/gi, '![]($1)');
   md = md.replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, '\n\n$1\n\n').replace(/<br\s*\/?>/gi, '\n').replace(/<hr\s*\/?>/gi, '\n\n---\n\n').replace(/<[^>]+>/g, '');
   return decodeHtmlEntities(md).replace(/\n{3,}/g, '\n\n').trim();
@@ -237,35 +237,51 @@ class GitHubService {
       throw err; // Re-throw if not a 409 or if the retry also fails
     }
   }
+  static decodeBase64(b64) {
+    // UTF-8 safe counterpart to encodeBase64 (atob alone mangles non-ASCII text)
+    const bin = atob(b64.replace(/\n/g, ''));
+    return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+  }
+
+  async countSolutionFolders(owner, repo) {
+    // Count problem folders under leetcode/ so the total always matches the repo
+    try {
+      const res = await this.request(`/repos/${owner}/${repo}/contents/leetcode`);
+      return Array.isArray(res.data) ? res.data.filter(item => item.type === 'dir').length : 0;
+    } catch (err) {
+      if (err.status === 404) return 0;
+      throw err;
+    }
+  }
+
   async updateRootReadmeCount(owner, repo) {
     const readmePath = 'README.md';
-    let currentContent = '';
+    let currentContent;
 
     try {
       const res = await this.request(`/repos/${owner}/${repo}/contents/${readmePath}`);
-      // GitHub returns base64 content with newlines
-      currentContent = atob(res.data.content.replace(/\n/g, ''));
-    } catch (e) {
-      // If 404, file doesn't exist
-      currentContent = '# DSA Solutions\n\nTotal Solutions: 0\n\n<!-- TOTAL_SOLUTIONS: 0 -->';
+      currentContent = GitHubService.decodeBase64(res.data.content);
+    } catch (err) {
+      // Only start fresh if the README really doesn't exist; never overwrite it on other errors
+      if (err.status !== 404) throw err;
+      currentContent = '# DSA Solutions\n';
     }
 
-    let countMatch = currentContent.match(/<!-- TOTAL_SOLUTIONS: (\d+) -->/);
-    let newCount = 1;
-    if (countMatch) {
-      newCount = parseInt(countMatch[1]) + 1;
-    }
+    const total = await this.countSolutionFolders(owner, repo);
+    const marker = /<!-- TOTAL_SOLUTIONS: \d+ -->/;
 
-    // Update the content
-    let newContent = currentContent;
-    if (countMatch) {
-      newContent = currentContent.replace(/<!-- TOTAL_SOLUTIONS: (\d+) -->/, `<!-- TOTAL_SOLUTIONS: ${newCount} -->`)
-                                 .replace(/Total Solutions: \d+/, `Total Solutions: ${newCount}`);
+    let newContent;
+    if (marker.test(currentContent)) {
+      newContent = currentContent
+        .replace(marker, `<!-- TOTAL_SOLUTIONS: ${total} -->`)
+        .replace(/Total Solutions: \d+/, `Total Solutions: ${total}`);
     } else {
-      newContent = currentContent + `\n\nTotal Solutions: ${newCount}\n<!-- TOTAL_SOLUTIONS: ${newCount} -->`;
+      newContent = `${currentContent.trimEnd()}\n\nTotal Solutions: ${total}\n<!-- TOTAL_SOLUTIONS: ${total} -->\n`;
     }
 
-    return await this.createOrUpdateFile({ owner, repo, path: readmePath, content: newContent, message: 'chore: update total solutions count' });
+    if (newContent === currentContent) return null; // Count unchanged, skip the commit
+
+    return await this.createOrUpdateFile({ owner, repo, path: readmePath, content: newContent, message: `chore: update total solutions count to ${total}` });
   }
 
   async syncSolution({ repoName = 'dsa-solutions', isPrivate = false, folderName, codeFileName, codeContent, readmeContent, commitMessage }) {
@@ -322,7 +338,7 @@ const interceptedCodeMap = new Map();
 
 // Listen for submission requests to capture typed_code
 chrome.webRequest.onBeforeRequest.addListener(
-  function(details) {
+  function (details) {
     if (details.method === "POST" && details.requestBody && details.requestBody.raw) {
       try {
         const decoder = new TextDecoder("utf-8");
@@ -374,7 +390,17 @@ async function handleSubmissionSync(payload) {
   const syncResult = await ghService.syncSolution({ repoName: settings.repoName, isPrivate: Boolean(settings.isPrivate), folderName: payload.folderName, codeFileName, codeContent: finalCodeContent, readmeContent, commitMessage: `feat(leetcode): solve ${payload.questionId}. ${payload.title} [${payload.difficulty}]` });
 
   // Update total count
-  await ghService.updateRootReadmeCount(syncResult.owner, settings.repoName);
+  // Update total count only when this sync created a new problem folder.
+  // The problem README is created only on the first sync of a folder, so updated === false means new.
+  const isNewFolder = !(syncResult.readmeResult && syncResult.readmeResult.updated);
+  if (isNewFolder) {
+    try {
+      await ghService.updateRootReadmeCount(syncResult.owner, settings.repoName);
+    } catch (err) {
+      // The solution itself is already pushed; don't report the whole sync as failed
+      console.error('[AlgoBridge] Failed to update total solutions count:', err);
+    }
+  }
 
   await recordSyncHistory({ questionId: payload.questionId, title: payload.title, difficulty: payload.difficulty, folderName: payload.folderName, folderUrl: syncResult.folderUrl, success: true });
   updateBadge('✓', '#238636');
@@ -402,4 +428,4 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 // Initialize badge state on extension worker start
 getSettings().then(settings => {
   updateSyncBadge(settings.autoSync !== false);
-}).catch(() => {});
+}).catch(() => { });

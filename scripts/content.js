@@ -145,16 +145,16 @@
     const textNodes = submissionResultArea.innerText;
 
     if (runtime === 'N/A') {
-        const runtimeMatch = textNodes.match(/([0-9.]+\s*ms)/i);
-        if (runtimeMatch) runtime = runtimeMatch[1];
+      const runtimeMatch = textNodes.match(/([0-9.]+\s*ms)/i);
+      if (runtimeMatch) runtime = runtimeMatch[1];
     }
 
     const runtimeBeatsMatch = textNodes.match(/Beats\s*([0-9.]+%)\s*of\s*users/i);
     if (runtimeBeatsMatch) runtimePercentile = runtimeBeatsMatch[1];
 
     if (memory === 'N/A') {
-        const memoryMatch = textNodes.match(/([0-9.]+\s*MB)/i);
-        if (memoryMatch) memory = memoryMatch[1];
+      const memoryMatch = textNodes.match(/([0-9.]+\s*MB)/i);
+      if (memoryMatch) memory = memoryMatch[1];
     }
 
     const memoryBeatsMatch = textNodes.match(/Memory[\s\S]*?Beats\s*([0-9.]+%)\s*of\s*users/i);
@@ -231,6 +231,9 @@
         return;
       }
 
+      // Claim this key before sending so a second trigger can't start a duplicate sync
+      lastSyncedKey = syncKey;
+
       // 4. Extract Language & Stats
       const language = LeetCodeParser.detectLanguage();
       const stats = parseSubmissionStats();
@@ -261,8 +264,10 @@
           if (chrome.runtime.lastError) {
             console.error('[AlgoBridge] Runtime error:', chrome.runtime.lastError.message);
             if (chrome.runtime.lastError.message.includes('Extension context invalidated')) {
+              lastSyncedKey = ''; // Allow a retry after a failure
               showToast('AlgoBridge: Extension updated. Please refresh the page to sync.', 'error');
             } else {
+              lastSyncedKey = ''; // Allow a retry after a failure
               showToast(`AlgoBridge Error: ${chrome.runtime.lastError.message}`, 'error');
             }
             return;
@@ -361,15 +366,20 @@
       const activeElement = document.activeElement;
       // Common selectors for LeetCode code editor and submission button area
       const isEditorFocused = activeElement.closest('.monaco-editor') ||
-                              activeElement.closest('[data-cy="question-content"]') ||
-                              activeElement.closest('[data-e2e-locator="console-submit-button"]');
+        activeElement.closest('[data-cy="question-content"]') ||
+        activeElement.closest('[data-e2e-locator="console-submit-button"]');
 
       if (isEditorFocused && !isSubmitting) {
-        console.log('[AlgoBridge] Ctrl+Enter detected. Simulating submit click...');
+        console.log('[AlgoBridge] Ctrl+Enter detected. Listening for result...');
+        // Only arm the observer; it calls triggerSync once the result shows "Accepted"
         isSubmitting = true;
-        // Trigger the sync workflow directly, as we can't reliably "click" the hidden submit button
-        // and we already have the problem data from GraphQL/DOM
-        setTimeout(triggerSync, 100); // Small delay to allow LeetCode's own submission logic to initiate
+
+        // Timeout safety: reset isSubmitting if no result after 60 seconds
+        setTimeout(() => {
+          if (isSubmitting) {
+            isSubmitting = false;
+          }
+        }, 60000);
       }
     }
   }, true);
